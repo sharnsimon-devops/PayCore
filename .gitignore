@@ -1,0 +1,74 @@
+# =============================================================================
+# PayCore — .gitignore
+# Never commit these to version control
+# =============================================================================
+
+# Terraform state — always in S3 remote backend, never local
+*.tfstate
+*.tfstate.backup
+*.tfstate.d/
+
+# Terraform working directory
+.terraform/
+.terraform.lock.hcl
+
+# Terraform plan output (contains sensitive data)
+tfplan
+*.tfplan
+
+# Variable files (may contain secrets)
+*.tfvars
+!*.tfvars.example
+
+# Environment files
+.env
+.env.*
+
+# Private keys and certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# AWS credentials (should never be in a project directory)
+.aws/
+credentials
+
+# tfsec cache
+.tfsec/
+
+# checkov output
+.checkov/
+
+# terraform-docs
+.terraform-docs-cache/
+
+# Compliance reports (generated artifacts — do not commit)
+compliance-reports/*.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# Pre-commit secrets baseline (commit this, but keep updated)
+# .secrets.baseline  <- intentionally NOT ignored, commit it
+
+# Node (if any tooling)
+node_modules/
+
+# Python (if any tooling)
+__pycache__/
+*.pyc
+.venv/
+
+#nfts meta data
+*.Identifier

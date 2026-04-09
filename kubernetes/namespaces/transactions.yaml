@@ -1,0 +1,25 @@
+---
+# =============================================================================
+# PayCore — Transaction Service Namespace
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: transactions
+  labels:
+    name: transactions
+    environment: production
+    pci-scope: "true"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: transactions-quota
+  namespace: transactions
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi
+    pods: "20"

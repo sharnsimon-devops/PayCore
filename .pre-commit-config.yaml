@@ -1,0 +1,65 @@
+# =============================================================================
+# PayCore — Pre-Commit Hooks
+# Runs automatically on every git commit to catch issues before push
+# Setup: pip install pre-commit && pre-commit install
+# =============================================================================
+
+repos:
+
+  # Terraform formatting and validation
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.86.0
+    hooks:
+      - id: terraform_fmt
+        name: Terraform format
+      - id: terraform_validate
+        name: Terraform validate
+        args:
+          - --args=-no-color
+      - id: terraform_tfsec
+        name: tfsec security scan
+        args:
+          - --args=--minimum-severity=HIGH
+      - id: terraform_docs
+        name: Generate terraform-docs
+        args:
+          - --args=--output-file=README.md
+          - --args=--output-mode=inject
+
+  # General file hygiene
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: detect-private-key        # Block accidental key commits
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+
+  # Detect secrets (API keys, passwords, tokens)
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.4.0
+    hooks:
+      - id: detect-secrets
+        args:
+          - --baseline
+          - .secrets.baseline
+        exclude: |
+          (?x)^(
+            .*\.tfstate|
+            .*\.tfstate\.backup|
+            \.terraform/.*
+          )$
+
+  # Kubernetes manifest linting
+  - repo: https://github.com/stackrox/kube-linter
+    rev: v0.6.4
+    hooks:
+      - id: kube-linter
+        files: kubernetes/
+        args:
+          - lint
+          - --config=.kube-linter.yml

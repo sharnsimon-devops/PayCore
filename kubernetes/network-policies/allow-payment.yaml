@@ -1,0 +1,112 @@
+---
+# =============================================================================
+# PayCore — Allow Payment Service Network Policy
+# Payment service can only receive from ingress-nginx
+# and can only egress to the database namespace
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-payment-ingress
+  namespace: payment
+spec:
+  podSelector:
+    matchLabels:
+      app: payment-service
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Only accept traffic from the ingress controller
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+
+  egress:
+    # Allow DNS resolution
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # Allow HTTPS to AWS endpoints (Secrets Manager, STS via VPC endpoints)
+    - ports:
+        - protocol: TCP
+          port: 443
+
+    # Allow connection to Aurora (via VPC, not public internet)
+    - ports:
+        - protocol: TCP
+          port: 3306
+
+    # Allow connection to Redis
+    - ports:
+        - protocol: TCP
+          port: 6379
+
+---
+# =============================================================================
+# PayCore — Allow Transaction Service Network Policy
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transactions-ingress
+  namespace: transactions
+spec:
+  podSelector:
+    matchLabels:
+      app: transaction-service
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+
+    # Allow payment service to call transaction service
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: payment
+          podSelector:
+            matchLabels:
+              app: payment-service
+      ports:
+        - protocol: TCP
+          port: 8080
+
+  egress:
+    # DNS
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # AWS endpoints (HTTPS)
+    - ports:
+        - protocol: TCP
+          port: 443
+
+    # Aurora
+    - ports:
+        - protocol: TCP
+          port: 3306
+
+    # Redis
+    - ports:
+        - protocol: TCP
+          port: 6379

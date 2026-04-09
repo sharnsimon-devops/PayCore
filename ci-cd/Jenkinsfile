@@ -1,0 +1,188 @@
+// =============================================================================
+// PayCore — Jenkins CI/CD Pipeline
+// Blue/Green zero-downtime deployment with compliance gate
+// Blocks any deployment that fails security scan or PCI-DSS checks
+// =============================================================================
+
+pipeline {
+  agent any
+
+  environment {
+    AWS_DEFAULT_REGION = 'us-east-1'
+    TF_ENV             = "${env.BRANCH_NAME == 'main' ? 'prod' : 'dev'}"
+    TF_DIR             = "environments/${TF_ENV}"
+    KUBECONFIG         = credentials('paycore-kubeconfig')
+  }
+
+  options {
+    timeout(time: 60, unit: 'MINUTES')
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+  }
+
+  stages {
+
+    // -------------------------------------------------------------------------
+    // Stage 1: Security Scan — tfsec + checkov
+    // Pipeline ABORTS if any HIGH or CRITICAL finding exists
+    // -------------------------------------------------------------------------
+    stage('Security Scan') {
+      steps {
+        echo '==> Running tfsec static analysis...'
+        sh '''
+          tfsec . \
+            --minimum-severity HIGH \
+            --no-color \
+            --format junit \
+            --out tfsec-report.xml
+        '''
+
+        echo '==> Running checkov policy scan...'
+        sh '''
+          checkov \
+            --directory . \
+            --framework terraform \
+            --output junitxml \
+            --output-file-path checkov-report.xml \
+            --soft-fail false \
+            --compact
+        '''
+      }
+      post {
+        always {
+          junit 'tfsec-report.xml'
+          junit 'checkov-report.xml'
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 2: PCI-DSS Compliance Gate
+    // Custom script validates required controls exist before any apply
+    // -------------------------------------------------------------------------
+    stage('Compliance Gate') {
+      steps {
+        echo '==> Running PCI-DSS compliance pre-checks...'
+        sh './scripts/pci-compliance-check.sh'
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 3: Terraform Format + Validate
+    // -------------------------------------------------------------------------
+    stage('Terraform Validate') {
+      steps {
+        dir("${TF_DIR}") {
+          sh 'terraform fmt -check -recursive'
+          sh 'terraform init -backend=false'
+          sh 'terraform validate'
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 4: Terraform Plan
+    // -------------------------------------------------------------------------
+    stage('Terraform Plan') {
+      steps {
+        withCredentials([
+          string(credentialsId: 'paycore-db-password', variable: 'TF_VAR_db_master_password'),
+          string(credentialsId: 'paycore-db-username', variable: 'TF_VAR_db_master_username'),
+          string(credentialsId: 'paycore-api-key', variable: 'TF_VAR_payment_api_key_value')
+        ]) {
+          dir("${TF_DIR}") {
+            sh 'terraform init'
+            sh 'terraform plan -out=tfplan -detailed-exitcode'
+          }
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 5: Deploy Green Environment (new version)
+    // -------------------------------------------------------------------------
+    stage('Deploy Green') {
+      when {
+        anyOf {
+          branch 'main'
+          branch 'develop'
+        }
+      }
+      steps {
+        echo '==> Deploying green environment...'
+        dir("${TF_DIR}") {
+          sh 'terraform apply -auto-approve tfplan'
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 6: Health Check — verify green environment is healthy
+    // -------------------------------------------------------------------------
+    stage('Health Check') {
+      steps {
+        echo '==> Running health checks on green environment...'
+        sh './scripts/health-check.sh'
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 7: Manual approval gate for prod
+    // -------------------------------------------------------------------------
+    stage('Approve Production Deploy') {
+      when {
+        branch 'main'
+      }
+      steps {
+        input(
+          message: 'Green environment healthy. Deploy to Production?',
+          ok: 'Deploy',
+          submitter: 'devops-lead,engineering-manager'
+        )
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 8: Switch Traffic (update API Gateway / ALB to point to green)
+    // -------------------------------------------------------------------------
+    stage('Switch Traffic') {
+      when {
+        branch 'main'
+      }
+      steps {
+        echo '==> Switching traffic to green environment...'
+        dir("${TF_DIR}") {
+          sh 'terraform apply -target=module.api_gateway -auto-approve'
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 9: Generate Compliance Report
+    // -------------------------------------------------------------------------
+    stage('Compliance Report') {
+      steps {
+        dir("${TF_DIR}") {
+          sh '''
+            terraform output -json pci_dss_compliance_report \
+              > ../../compliance-reports/report-$(date +%Y%m%d-%H%M%S).json
+          '''
+        }
+        archiveArtifacts artifacts: 'compliance-reports/*.json', allowEmptyArchive: true
+      }
+    }
+
+  }
+
+  post {
+    success {
+      echo '==> PayCore deployment complete. Compliance report archived.'
+    }
+    failure {
+      echo '==> Pipeline failed. No traffic was switched. Blue environment still serving.'
+    }
+    always {
+      cleanWs()
+    }
+  }
+}

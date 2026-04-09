@@ -1,0 +1,34 @@
+---
+# =============================================================================
+# PayCore — Deny-All Default Network Policy
+# Applied to ALL namespaces in the payment scope
+# Any communication must be explicitly allowed — zero-trust baseline
+# PCI-DSS Requirement 1 — restrict inbound and outbound traffic
+# =============================================================================
+
+# Deny all ingress and egress in the payment namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: payment
+spec:
+  podSelector: {}          # applies to all pods in namespace
+  policyTypes:
+    - Ingress
+    - Egress
+  # No ingress or egress rules = deny everything
+
+---
+
+# Deny all ingress and egress in the transactions namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: transactions
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress

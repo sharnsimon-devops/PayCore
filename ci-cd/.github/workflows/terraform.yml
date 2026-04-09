@@ -1,0 +1,196 @@
+# =============================================================================
+# PayCore — GitHub Actions Workflow
+# Runs on: push to main/develop, PRs to main
+# Jobs: security scan → validate → plan (→ apply on main)
+# =============================================================================
+
+name: PayCore Terraform CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  TF_VERSION: "1.6.0"
+  AWS_REGION: "us-east-1"
+
+permissions:
+  id-token: write   # Required for OIDC authentication to AWS
+  contents: read
+  pull-requests: write
+
+jobs:
+
+  # ---------------------------------------------------------------------------
+  # Job 1: Security Scan
+  # ---------------------------------------------------------------------------
+  security-scan:
+    name: Security Scan (tfsec + checkov)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1.0.0
+        with:
+          minimum_severity: HIGH
+          soft_fail: false
+
+      - name: Run checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: terraform
+          soft_fail: false
+          output_format: sarif
+          output_file_path: reports/checkov.sarif
+
+      - name: Upload SARIF results
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: reports/checkov.sarif
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Terraform Validate
+  # ---------------------------------------------------------------------------
+  validate:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+    needs: security-scan
+
+    strategy:
+      matrix:
+        environment: [dev, prod]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init (no backend)
+        run: terraform init -backend=false
+        working-directory: environments/${{ matrix.environment }}
+
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: environments/${{ matrix.environment }}
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Terraform Plan
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+    needs: validate
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/develop'
+
+    env:
+      TF_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Init
+        run: terraform init
+        working-directory: environments/${{ env.TF_ENV }}
+
+      - name: Terraform Plan
+        run: terraform plan -no-color -out=tfplan
+        working-directory: environments/${{ env.TF_ENV }}
+        env:
+          TF_VAR_db_master_username: ${{ secrets.DB_MASTER_USERNAME }}
+          TF_VAR_db_master_password: ${{ secrets.DB_MASTER_PASSWORD }}
+          TF_VAR_payment_api_key_value: ${{ secrets.PAYMENT_API_KEY }}
+
+      - name: Post Plan to PR
+        uses: actions/github-script@v7
+        if: github.event_name == 'pull_request'
+        with:
+          script: |
+            const output = `#### Terraform Plan 📖
+            \`\`\`
+            ${{ steps.plan.outputs.stdout }}
+            \`\`\`
+            `;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            })
+
+  # ---------------------------------------------------------------------------
+  # Job 4: Terraform Apply (main branch only — requires plan job)
+  # ---------------------------------------------------------------------------
+  apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production   # Requires manual approval in GitHub settings
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Init
+        run: terraform init
+        working-directory: environments/prod
+
+      - name: PCI-DSS Compliance Gate
+        run: ./scripts/pci-compliance-check.sh
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve
+        working-directory: environments/prod
+        env:
+          TF_VAR_db_master_username: ${{ secrets.DB_MASTER_USERNAME }}
+          TF_VAR_db_master_password: ${{ secrets.DB_MASTER_PASSWORD }}
+          TF_VAR_payment_api_key_value: ${{ secrets.PAYMENT_API_KEY }}
+
+      - name: Generate Compliance Report
+        run: |
+          terraform output -json pci_dss_compliance_report \
+            > compliance-reports/report-$(date +%Y%m%d-%H%M%S).json
+        working-directory: environments/prod
+
+      - name: Upload compliance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pci-dss-compliance-report
+          path: compliance-reports/

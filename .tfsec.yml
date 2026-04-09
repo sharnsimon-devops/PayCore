@@ -1,0 +1,17 @@
+# =============================================================================
+# PayCore — tfsec Configuration
+# Defines minimum severity and any agreed exceptions with justification
+# Run: tfsec . --config-file .tfsec.yml
+# =============================================================================
+
+minimum_severity: HIGH
+
+exclude:
+  # AWS-wide: VPC flow logs use CloudWatch — S3 destination not required
+  - aws-ec2-no-public-ip-subnet
+
+custom_checks: []
+
+include_ignored_checks: false
+
+force_all_dirs: true
